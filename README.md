@@ -5,7 +5,7 @@ Android media-player app for phones and Android TV, with a black-and-red interfa
 ## Included
 - Login screen with exactly three fields: server URL, username, and password.
 - Supports both `http://` and `https://` server and stream URLs.
-- Xtream authentication, live/movie/series categories, streams, and series episodes.
+- Xtream authentication and live channels at sign-in; movies and series load only when their sections are opened to reduce memory use on phones.
 - Xtream short EPG and XMLTV (including gzip-compressed feeds) guides for M3U playlists that provide `url-tvg`/`x-tvg-url` and channel `tvg-id` values.
 - M3U playlist loading, grouping, and basic live/movie/series classification.
 - Home, live TV, movies, series/episodes, search, favorites, and continue-watching screens.
@@ -14,6 +14,7 @@ Android media-player app for phones and Android TV, with a black-and-red interfa
 - Android TV launcher support and a GitHub Actions debug-APK build.
 
 EPG availability depends on the playlist/provider. Downloads and recordings are limited to direct streams; interrupted transfers are reconciled on the next app start. Scheduled DVR, HLS offline capture, and provider-specific features beyond the common Xtream API are not included.
+Provider catalog responses are bounded to 4 MiB and 3,000 entries per section to prevent oversized playlists from exhausting device memory.
 
 ## Build locally
 Open the repository root in Android Studio with JDK 17 and Android SDK 35, or use the checked-in Gradle 8.9 wrapper:

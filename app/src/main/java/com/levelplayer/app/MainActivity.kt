@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.produceState
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
 import com.levelplayer.app.data.LibraryData
 import com.levelplayer.app.data.EpgProgram
 import com.levelplayer.app.data.LoginKind
@@ -96,6 +97,9 @@ fun LevelPlayerApp() {
     var loading by remember { mutableStateOf(false) }
     var loadingMessage by remember { mutableStateOf("") }
     var catalogLoading by remember { mutableStateOf(false) }
+    var baseCatalogReady by remember { mutableStateOf(false) }
+    var moviesLoaded by remember { mutableStateOf(false) }
+    var seriesLoaded by remember { mutableStateOf(false) }
     var english by remember { mutableStateOf(watchStore.isEnglish()) }
     var playerStartPosition by remember { mutableLongStateOf(0L) }
     val scope = rememberCoroutineScope()
@@ -271,6 +275,54 @@ fun LevelPlayerApp() {
         }
     }
 
+    LaunchedEffect(session, activeScreen, selectedSeries, baseCatalogReady) {
+        val activeSession = session ?: return@LaunchedEffect
+        if (!baseCatalogReady || activeSession.kind != LoginKind.XTREAM || selectedSeries != null) {
+            return@LaunchedEffect
+        }
+        val sectionKind = when (activeScreen) {
+            AppScreen.MOVIES -> MediaKind.MOVIE
+            AppScreen.SERIES -> MediaKind.SERIES
+            else -> return@LaunchedEffect
+        }
+        if (sectionKind == MediaKind.MOVIE && moviesLoaded) return@LaunchedEffect
+        if (sectionKind == MediaKind.SERIES && seriesLoaded) return@LaunchedEffect
+
+        catalogLoading = true
+        try {
+            val section = withContext(Dispatchers.IO) {
+                if (sectionKind == MediaKind.MOVIE) repository.loadMovies(activeSession)
+                else repository.loadSeries(activeSession)
+            }
+            if (session === activeSession) {
+                val current = library ?: LibraryData(emptyList(), emptyList(), emptyList(), emptyList())
+                library = if (sectionKind == MediaKind.MOVIE) {
+                    current.copy(
+                        categories = (current.categories.filterNot { it.kind == MediaKind.MOVIE } + section.categories),
+                        movies = section.items
+                    )
+                } else {
+                    current.copy(
+                        categories = (current.categories.filterNot { it.kind == MediaKind.SERIES } + section.categories),
+                        series = section.items
+                    )
+                }
+                knownItems = knownItems + section.items.associateBy { it.key }
+                if (sectionKind == MediaKind.MOVIE) moviesLoaded = true else seriesLoaded = true
+            }
+        } catch (error: Exception) {
+            if (session === activeSession) {
+                contentError = if (english) {
+                    "Could not load ${if (sectionKind == MediaKind.MOVIE) "movies" else "series"}: ${error.message ?: "Unknown error"}"
+                } else {
+                    "تعذر تحميل ${if (sectionKind == MediaKind.MOVIE) "الأفلام" else "المسلسلات"}: ${error.message ?: "خطأ غير معروف"}"
+                }
+            }
+        } finally {
+            if (session === activeSession) catalogLoading = false
+        }
+    }
+
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = AccentRed,
@@ -323,40 +375,32 @@ fun LevelPlayerApp() {
 
                                 watchStore.useAccount(authenticated)
                                 session = authenticated
-                                library = null
+                                library = LibraryData(emptyList(), emptyList(), emptyList(), emptyList())
                                 knownItems = emptyMap()
                                 favorites = watchStore.favorites()
                                 activeScreen = AppScreen.HOME
+                                baseCatalogReady = false
+                                moviesLoaded = authenticated.kind == LoginKind.M3U
+                                seriesLoaded = authenticated.kind == LoginKind.M3U
                                 loading = false
                                 loadingMessage = ""
                                 catalogLoading = true
                                 try {
-                                    val failures = repository.loadLibrary(authenticated) { progress ->
-                                        if (session === authenticated) {
-                                            library = progress
-                                            knownItems = progress.allItems.associateBy { it.key }
-                                        }
+                                    val loadedLibrary = withContext(Dispatchers.IO) {
+                                        repository.loadLibrary(authenticated)
                                     }
-                                    if (session === authenticated && failures.isNotEmpty()) {
-                                        val sectionErrors = failures.joinToString("\n")
-                                        contentError = if (library?.allItems.isNullOrEmpty()) {
-                                            if (english) {
-                                                "Account accepted, but no channels or content could be loaded:\n$sectionErrors"
+                                    if (session === authenticated) {
+                                        library = loadedLibrary
+                                        knownItems = loadedLibrary.allItems.associateBy { it.key }
+                                        if (authenticated.kind == LoginKind.M3U) {
+                                            moviesLoaded = true
+                                            seriesLoaded = true
+                                        } else if (loadedLibrary.live.isEmpty()) {
+                                            contentError = if (english) {
+                                                "Account connected, but the server returned no live channels. Open Movies or Series to load those sections."
                                             } else {
-                                                "تم قبول الحساب، لكن لم يتم تحميل قنوات أو محتوى:\n$sectionErrors"
+                                                "تم الاتصال، لكن السيرفر لم يُرجع قنوات لايف. افتح الأفلام أو المسلسلات لتحميل هذه الأقسام."
                                             }
-                                        } else {
-                                            if (english) {
-                                                "Some content sections could not be loaded:\n$sectionErrors"
-                                            } else {
-                                                "تعذر تحميل بعض أقسام المحتوى:\n$sectionErrors"
-                                            }
-                                        }
-                                    } else if (session === authenticated && library?.allItems.isNullOrEmpty()) {
-                                        contentError = if (english) {
-                                            "The server returned no channels, movies, or series for this account."
-                                        } else {
-                                            "السيرفر لم يُرجع قنوات أو أفلاماً أو مسلسلات لهذا الحساب."
                                         }
                                     }
                                 } catch (error: Exception) {
@@ -368,7 +412,10 @@ fun LevelPlayerApp() {
                                         }
                                     }
                                 } finally {
-                                    if (session === authenticated) catalogLoading = false
+                                    if (session === authenticated) {
+                                        catalogLoading = false
+                                        baseCatalogReady = true
+                                    }
                                 }
                             }
                         }
@@ -376,8 +423,9 @@ fun LevelPlayerApp() {
                 } else {
                     val strings = AppStrings(english)
                     val currentLibrary = library ?: LibraryData(emptyList(), emptyList(), emptyList(), emptyList())
+                    val currentItemKeys = currentLibrary.allItems.mapTo(mutableSetOf()) { it.key }
                     val visibleItems = currentLibrary.allItems + knownItems.values.filter { item ->
-                        currentLibrary.allItems.none { it.key == item.key }
+                        item.key !in currentItemKeys
                     }
                     val itemsByKey = visibleItems.associateBy { it.key }
 
@@ -413,6 +461,8 @@ fun LevelPlayerApp() {
                                 library = currentLibrary,
                                 history = watchStore.history().mapNotNull { itemsByKey[it] },
                                 favorites = visibleItems.filter { it.key in favorites },
+                                moviesLoaded = moviesLoaded,
+                                seriesLoaded = seriesLoaded,
                                 onChooseScreen = { activeScreen = it },
                                 onOpenItem = { openMedia(it) }
                             )
@@ -431,6 +481,7 @@ fun LevelPlayerApp() {
                                 title = strings.movies,
                                 categories = currentLibrary.categories.filter { it.kind == MediaKind.MOVIE },
                                 items = currentLibrary.movies,
+                                loading = catalogLoading,
                                 favoriteKeys = favorites,
                                 searchText = "",
                                 strings = strings,
@@ -445,6 +496,7 @@ fun LevelPlayerApp() {
                                         title = strings.series,
                                         categories = currentLibrary.categories.filter { it.kind == MediaKind.SERIES },
                                         items = currentLibrary.series,
+                                        loading = catalogLoading,
                                         favoriteKeys = favorites,
                                         searchText = "",
                                         strings = strings,
@@ -534,6 +586,9 @@ fun LevelPlayerApp() {
                                     favorites = emptySet()
                                     searchText = ""
                                     selectedSeries = null
+                                    moviesLoaded = false
+                                    seriesLoaded = false
+                                    baseCatalogReady = false
                                 }
                             )
                         }
@@ -706,6 +761,8 @@ private fun HomeScreen(
     library: LibraryData,
     history: List<MediaItem>,
     favorites: List<MediaItem>,
+    moviesLoaded: Boolean,
+    seriesLoaded: Boolean,
     onChooseScreen: (AppScreen) -> Unit,
     onOpenItem: (MediaItem) -> Unit
 ) {
@@ -730,8 +787,12 @@ private fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     QuickButton(strings.live, library.live.size.toString()) { onChooseScreen(AppScreen.LIVE) }
-                    QuickButton(strings.movies, library.movies.size.toString()) { onChooseScreen(AppScreen.MOVIES) }
-                    QuickButton(strings.series, library.series.size.toString()) { onChooseScreen(AppScreen.SERIES) }
+                    QuickButton(strings.movies, if (moviesLoaded) library.movies.size.toString() else "—") {
+                        onChooseScreen(AppScreen.MOVIES)
+                    }
+                    QuickButton(strings.series, if (seriesLoaded) library.series.size.toString() else "—") {
+                        onChooseScreen(AppScreen.SERIES)
+                    }
                 }
             }
         }
@@ -806,6 +867,7 @@ private fun CatalogScreen(
     title: String,
     categories: List<MediaCategory>,
     items: List<MediaItem>,
+    loading: Boolean = false,
     favoriteKeys: Set<String>,
     searchText: String,
     strings: AppStrings,
@@ -841,7 +903,13 @@ private fun CatalogScreen(
             }
         }
         if (filteredItems.isEmpty()) {
-            EmptyState(strings.emptyContent)
+            if (loading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = AccentRed)
+                }
+            } else {
+                EmptyState(strings.emptyContent)
+            }
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 140.dp),
@@ -1261,7 +1329,32 @@ private fun RemoteImage(url: String?, title: String, modifier: Modifier = Modifi
                 connection.readTimeout = 8000
                 connection.instanceFollowRedirects = true
                 try {
-                    connection.inputStream.use { BitmapFactory.decodeStream(it) }
+                    val bytes = connection.inputStream.use { input ->
+                        ByteArrayOutputStream().use { output ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            var total = 0
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                if (total > MAX_IMAGE_BYTES) error("Image exceeds size limit")
+                                output.write(buffer, 0, count)
+                            }
+                            output.toByteArray()
+                        }
+                    }
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    val sampleSize = maxOf(
+                        1,
+                        Integer.highestOneBit(maxOf(bounds.outWidth / MAX_IMAGE_DIMENSION, bounds.outHeight / MAX_IMAGE_DIMENSION))
+                    )
+                    BitmapFactory.decodeByteArray(
+                        bytes,
+                        0,
+                        bytes.size,
+                        BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                    )
                 } finally {
                     connection.disconnect()
                 }
@@ -1286,6 +1379,9 @@ private fun RemoteImage(url: String?, title: String, modifier: Modifier = Modifi
         }
     }
 }
+
+private const val MAX_IMAGE_BYTES = 2 * 1024 * 1024
+private const val MAX_IMAGE_DIMENSION = 512
 
 private fun openItem(
     item: MediaItem,

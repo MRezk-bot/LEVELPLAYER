@@ -13,18 +13,16 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPInputStream
 import java.security.MessageDigest
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 /** Network access for Xtream-compatible services and user-provided M3U playlists. */
@@ -32,6 +30,8 @@ class PlaylistRepository(context: Context) {
     private companion object {
         const val XMLTV_CACHE_MILLIS = 6 * 60 * 60 * 1000L
         const val XMLTV_MAX_BYTES = 256L * 1024L * 1024L
+        const val MAX_HTTP_RESPONSE_BYTES = 4L * 1024L * 1024L
+        const val MAX_CATALOG_ITEMS = 3_000
     }
 
     private data class CachedEpg(
@@ -68,71 +68,54 @@ class PlaylistRepository(context: Context) {
         }
     }
 
-    suspend fun loadLibrary(
-        session: PlaylistSession,
-        onProgress: (LibraryData) -> Unit
-    ): List<String> {
+    suspend fun loadLibrary(session: PlaylistSession): LibraryData {
         if (session.kind == LoginKind.M3U) {
             val items = session.m3uItems
             val categories = items
                 .map { MediaCategory(it.categoryId ?: it.group, it.group, it.kind) }
                 .distinctBy { "${it.kind}:${it.id}" }
-            val library = LibraryData(
+            return LibraryData(
                 categories = categories,
                 live = items.filter { it.kind == MediaKind.LIVE },
                 movies = items.filter { it.kind == MediaKind.MOVIE },
                 series = items.filter { it.kind == MediaKind.SERIES }
             )
-            onProgress(library)
-            return emptyList()
         }
 
-        return coroutineScope {
-            val failures = Collections.synchronizedList(mutableListOf<String>())
-            val liveCategoriesData = async(Dispatchers.IO) {
-                loadEndpoint(session, "get_live_categories", failures)
+        val liveCategories = withContext(Dispatchers.IO) {
+            try {
+                categories(session, "get_live_categories", MediaKind.LIVE)
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                emptyList()
             }
-            val movieCategoriesData = async(Dispatchers.IO) {
-                loadEndpoint(session, "get_vod_categories", failures)
-            }
-            val seriesCategoriesData = async(Dispatchers.IO) {
-                loadEndpoint(session, "get_series_categories", failures)
-            }
-
-            val liveCategories = categories(liveCategoriesData.await(), MediaKind.LIVE)
-            val movieCategories = categories(movieCategoriesData.await(), MediaKind.MOVIE)
-            val seriesCategories = categories(seriesCategoriesData.await(), MediaKind.SERIES)
-            val categories = liveCategories + movieCategories + seriesCategories
-            var library = LibraryData(categories, emptyList(), emptyList(), emptyList())
-            onProgress(library)
-
-            val liveData = loadEndpoint(session, "get_live_streams", failures)
-            library = library.copy(live = liveStreams(session, liveCategories, liveData))
-            onProgress(library)
-
-            val movieData = loadEndpoint(session, "get_vod_streams", failures)
-            library = library.copy(movies = movieStreams(session, movieCategories, movieData))
-            onProgress(library)
-
-            val seriesData = loadEndpoint(session, "get_series", failures)
-            library = library.copy(series = series(session, seriesCategories, seriesData))
-            onProgress(library)
-            synchronized(failures) { failures.toList() }
         }
+        val liveItems = withContext(Dispatchers.IO) {
+            liveStreams(session, liveCategories, jsonArray(session, "get_live_streams"))
+        }
+        return LibraryData(liveCategories, liveItems, emptyList(), emptyList())
     }
 
-    private suspend fun loadEndpoint(
-        session: PlaylistSession,
-        action: String,
-        failures: MutableList<String>
-    ): List<JSONObject> = withContext(Dispatchers.IO) {
-        try {
-            jsonArray(session, action)
-        } catch (error: Exception) {
-            if (error is kotlinx.coroutines.CancellationException) throw error
-            failures += "$action: ${error.message ?: "request failed"}"
-            emptyList()
+    suspend fun loadMovies(session: PlaylistSession): CatalogSection {
+        require(session.kind == LoginKind.XTREAM) { "مصدر الأفلام غير متاح لهذا النوع من القوائم" }
+        val categories = withContext(Dispatchers.IO) {
+            categories(session, "get_vod_categories", MediaKind.MOVIE)
         }
+        val items = withContext(Dispatchers.IO) {
+            movieStreams(session, categories, jsonArray(session, "get_vod_streams"))
+        }
+        return CatalogSection(categories, items)
+    }
+
+    suspend fun loadSeries(session: PlaylistSession): CatalogSection {
+        require(session.kind == LoginKind.XTREAM) { "مصدر المسلسلات غير متاح لهذا النوع من القوائم" }
+        val categories = withContext(Dispatchers.IO) {
+            categories(session, "get_series_categories", MediaKind.SERIES)
+        }
+        val items = withContext(Dispatchers.IO) {
+            series(session, categories, jsonArray(session, "get_series"))
+        }
+        return CatalogSection(categories, items)
     }
 
     fun loadEpisodes(session: PlaylistSession, seriesId: String): List<MediaItem> {
@@ -498,7 +481,8 @@ class PlaylistRepository(context: Context) {
         } catch (_: org.json.JSONException) {
             throw IllegalStateException("استجابة Xtream غير صالحة عند تحميل $action")
         }
-        return (0 until array.length()).mapNotNull(array::optJSONObject)
+        val count = minOf(array.length(), MAX_CATALOG_ITEMS)
+        return (0 until count).mapNotNull(array::optJSONObject)
     }
 
     private fun apiUrl(
@@ -558,7 +542,25 @@ class PlaylistRepository(context: Context) {
         return try {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("فشل الاتصال: HTTP ${response.code}")
-                response.body?.string() ?: error("السيرفر أعاد استجابة فارغة")
+                val body = response.body ?: error("السيرفر أعاد استجابة فارغة")
+                if (body.contentLength() > MAX_HTTP_RESPONSE_BYTES) {
+                    throw IOException("استجابة السيرفر كبيرة جداً للقائمة")
+                }
+                body.byteStream().use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > MAX_HTTP_RESPONSE_BYTES) {
+                            throw IOException("استجابة السيرفر تجاوزت الحد المسموح")
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                    output.toString(Charsets.UTF_8.name())
+                }
             }
         } catch (error: IOException) {
             throw IOException(
@@ -613,7 +615,12 @@ class PlaylistRepository(context: Context) {
                 logo = attribute(line, "tvg-logo")
                 group = attribute(line, "group-title") ?: "غير مصنف"
                 tvgId = attribute(line, "tvg-id")
-            } else if (line.isNotEmpty() && !line.startsWith("#") && title.isNotEmpty()) {
+            } else if (
+                result.size < MAX_CATALOG_ITEMS &&
+                line.isNotEmpty() &&
+                !line.startsWith("#") &&
+                title.isNotEmpty()
+            ) {
                 val kind = inferM3uKind(group, line)
                 val category = group.ifBlank { "غير مصنف" }
                 result += MediaItem(

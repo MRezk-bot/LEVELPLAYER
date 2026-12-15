@@ -45,6 +45,11 @@ data class LibraryData(
     val allItems: List<MediaItem> get() = live + movies + series
 }
 
+data class CatalogSection(
+    val categories: List<MediaCategory>,
+    val items: List<MediaItem>
+)
+
 data class EpgProgram(
     val title: String,
     val start: String,
