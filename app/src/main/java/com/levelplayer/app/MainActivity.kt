@@ -311,6 +311,7 @@ fun LevelPlayerApp() {
                 if (sectionKind == MediaKind.MOVIE) moviesLoaded = true else seriesLoaded = true
             }
         } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
             if (session === activeSession) {
                 contentError = if (english) {
                     "Could not load ${if (sectionKind == MediaKind.MOVIE) "movies" else "series"}: ${error.message ?: "Unknown error"}"

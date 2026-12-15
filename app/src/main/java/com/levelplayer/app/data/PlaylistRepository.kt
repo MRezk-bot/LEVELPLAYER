@@ -2,6 +2,8 @@ package com.levelplayer.app.data
 
 import android.content.Context
 import android.util.Base64
+import android.util.JsonReader
+import android.util.JsonToken
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import okhttp3.HttpUrl
@@ -14,6 +16,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.ByteArrayOutputStream
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.util.zip.GZIPInputStream
 import java.security.MessageDigest
 import java.text.DateFormat
@@ -30,8 +35,35 @@ class PlaylistRepository(context: Context) {
     private companion object {
         const val XMLTV_CACHE_MILLIS = 6 * 60 * 60 * 1000L
         const val XMLTV_MAX_BYTES = 256L * 1024L * 1024L
-        const val MAX_HTTP_RESPONSE_BYTES = 4L * 1024L * 1024L
+        const val MAX_HTTP_RESPONSE_BYTES = 64L * 1024L * 1024L
         const val MAX_CATALOG_ITEMS = 3_000
+    }
+
+    private class SizeLimitedInputStream(
+        input: InputStream,
+        private val maxBytes: Long
+    ) : FilterInputStream(input) {
+        private var bytesRead = 0L
+
+        override fun read(): Int {
+            val value = super.read()
+            if (value >= 0) recordBytes(1)
+            return value
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            val remaining = maxBytes - bytesRead
+            val allowedReadSize = minOf(length.toLong(), remaining + 1L).toInt()
+            val count = super.read(buffer, offset, allowedReadSize)
+            if (count > 0) recordBytes(count.toLong())
+            return count
+        }
+
+        private fun recordBytes(count: Long) {
+            bytesRead += count
+            if (bytesRead > maxBytes) throw IOException("تجاوزت الاستجابة الحد الأقصى البالغ 64 MB")
+        }
     }
 
     private data class CachedEpg(
@@ -44,6 +76,11 @@ class PlaylistRepository(context: Context) {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
+        .build()
+    private val catalogClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
         .build()
     private val xmltvCache = ConcurrentHashMap<String, CachedEpg>()
 
@@ -400,7 +437,7 @@ class PlaylistRepository(context: Context) {
             MediaItem(
                 id = id,
                 title = item.optString("name").ifBlank { "قناة $id" },
-                streamUrl = streamUrl(session, "live", id, "ts"),
+                streamUrl = streamUrl(session, "live", id, "m3u8"),
                 logoUrl = item.optString("stream_icon").takeIf(String::isNotBlank),
                 group = names[categoryId] ?: "غير مصنف",
                 categoryId = categoryId,
@@ -476,13 +513,76 @@ class PlaylistRepository(context: Context) {
     }
 
     private fun jsonArray(session: PlaylistSession, action: String): List<JSONObject> {
-        val array = try {
-            JSONArray(get(apiUrl(session, action)))
-        } catch (_: org.json.JSONException) {
-            throw IllegalStateException("استجابة Xtream غير صالحة عند تحميل $action")
+        val url = apiUrl(session, action)
+        val request = try {
+            Request.Builder().url(url).header("User-Agent", "LEVEL-PLAYER/1.0").build()
+        } catch (_: IllegalArgumentException) {
+            throw IOException("رابط السيرفر غير صالح")
         }
-        val count = minOf(array.length(), MAX_CATALOG_ITEMS)
-        return (0 until count).mapNotNull(array::optJSONObject)
+        return try {
+            catalogClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("فشل تحميل $action: HTTP ${response.code}")
+                val body = response.body ?: error("السيرفر أعاد استجابة فارغة عند تحميل $action")
+                if (body.contentLength() > MAX_HTTP_RESPONSE_BYTES) {
+                    throw IOException("استجابة $action أكبر من الحد المسموح (64 MB)")
+                }
+                val input = SizeLimitedInputStream(body.byteStream(), MAX_HTTP_RESPONSE_BYTES)
+                JsonReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
+                    if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+                        throw IOException("استجابة Xtream غير صالحة عند تحميل $action")
+                    }
+                    reader.beginArray()
+                    val items = ArrayList<JSONObject>(minOf(MAX_CATALOG_ITEMS, 512))
+                    while (reader.hasNext()) {
+                        if (items.size < MAX_CATALOG_ITEMS && reader.peek() == JsonToken.BEGIN_OBJECT) {
+                            items += readJsonObject(reader)
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    reader.endArray()
+                    items
+                }
+            }
+        } catch (error: IOException) {
+            throw IOException("تعذر تحميل $action: ${error.message ?: "تحقق من اتصال السيرفر"}", error)
+        } catch (error: org.json.JSONException) {
+            throw IOException("استجابة $action غير صالحة: ${error.message ?: "JSON غير صالح"}", error)
+        }
+    }
+
+    private fun readJsonObject(reader: JsonReader): JSONObject {
+        val result = JSONObject()
+        reader.beginObject()
+        while (reader.hasNext()) {
+            val name = reader.nextName()
+            result.put(name, readJsonValue(reader))
+        }
+        reader.endObject()
+        return result
+    }
+
+    private fun readJsonArray(reader: JsonReader): JSONArray {
+        val result = JSONArray()
+        reader.beginArray()
+        while (reader.hasNext()) result.put(readJsonValue(reader))
+        reader.endArray()
+        return result
+    }
+
+    private fun readJsonValue(reader: JsonReader): Any? = when (reader.peek()) {
+        JsonToken.BEGIN_OBJECT -> readJsonObject(reader)
+        JsonToken.BEGIN_ARRAY -> readJsonArray(reader)
+        JsonToken.STRING -> reader.nextString()
+        JsonToken.NUMBER -> reader.nextString().let { number ->
+            number.toLongOrNull() ?: number.toDoubleOrNull() ?: number
+        }
+        JsonToken.BOOLEAN -> reader.nextBoolean()
+        JsonToken.NULL -> {
+            reader.nextNull()
+            JSONObject.NULL
+        }
+        else -> throw IOException("قيمة JSON غير متوقعة")
     }
 
     private fun apiUrl(

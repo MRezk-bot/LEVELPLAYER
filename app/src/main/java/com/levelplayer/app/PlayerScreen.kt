@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.levelplayer.app.data.MediaItem
@@ -29,7 +30,15 @@ fun PlayerScreen(
     val context = LocalContext.current
     val player = remember(item.streamUrl) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(ExoMediaItem.fromUri(item.streamUrl))
+            val isHls = item.streamUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true) ||
+                item.streamUrl.contains("output=hls", ignoreCase = true)
+            val mediaItem = ExoMediaItem.Builder()
+                .setUri(item.streamUrl)
+                .apply {
+                    if (isHls) setMimeType(MimeTypes.APPLICATION_M3U8)
+                }
+                .build()
+            setMediaItem(mediaItem)
             if (startPositionMs > 0L) seekTo(startPositionMs)
             prepare()
             playWhenReady = true
