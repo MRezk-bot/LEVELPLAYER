@@ -21,6 +21,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 /** Network access for Xtream-compatible services and user-provided M3U playlists. */
 class PlaylistRepository(context: Context) {
@@ -36,8 +39,9 @@ class PlaylistRepository(context: Context) {
 
     private val appContext = context.applicationContext
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
         .build()
     private val xmltvCache = ConcurrentHashMap<String, CachedEpg>()
 
@@ -62,7 +66,7 @@ class PlaylistRepository(context: Context) {
         }
     }
 
-    fun loadLibrary(session: PlaylistSession): LibraryData {
+    suspend fun loadLibrary(session: PlaylistSession): LibraryData {
         if (session.kind == LoginKind.M3U) {
             val items = session.m3uItems
             val categories = items
@@ -76,16 +80,31 @@ class PlaylistRepository(context: Context) {
             )
         }
 
-        val allCategories = mutableListOf<MediaCategory>()
-        val liveCategories = categories(session, "get_live_categories", MediaKind.LIVE)
-        val movieCategories = categories(session, "get_vod_categories", MediaKind.MOVIE)
-        val seriesCategories = categories(session, "get_series_categories", MediaKind.SERIES)
-        allCategories += liveCategories + movieCategories + seriesCategories
+        return coroutineScope {
+            val liveCategoriesData = async(Dispatchers.IO) {
+                jsonArray(session, "get_live_categories")
+            }
+            val movieCategoriesData = async(Dispatchers.IO) {
+                jsonArray(session, "get_vod_categories")
+            }
+            val seriesCategoriesData = async(Dispatchers.IO) {
+                jsonArray(session, "get_series_categories")
+            }
+            val liveData = async(Dispatchers.IO) { jsonArray(session, "get_live_streams") }
+            val movieData = async(Dispatchers.IO) { jsonArray(session, "get_vod_streams") }
+            val seriesData = async(Dispatchers.IO) { jsonArray(session, "get_series") }
 
-        val live = liveStreams(session, liveCategories)
-        val movies = movieStreams(session, movieCategories)
-        val series = series(session, seriesCategories)
-        return LibraryData(allCategories, live, movies, series)
+            val liveCategories = categories(liveCategoriesData.await(), MediaKind.LIVE)
+            val movieCategories = categories(movieCategoriesData.await(), MediaKind.MOVIE)
+            val seriesCategories = categories(seriesCategoriesData.await(), MediaKind.SERIES)
+            val categories = liveCategories + movieCategories + seriesCategories
+            LibraryData(
+                categories = categories,
+                live = liveStreams(session, liveCategories, liveData.await()),
+                movies = movieStreams(session, movieCategories, movieData.await()),
+                series = series(session, seriesCategories, seriesData.await())
+            )
+        }
     }
 
     fun loadEpisodes(session: PlaylistSession, seriesId: String): List<MediaItem> {
@@ -345,16 +364,25 @@ class PlaylistRepository(context: Context) {
         session: PlaylistSession,
         action: String,
         mediaKind: MediaKind
+    ): List<MediaCategory> = categories(jsonArray(session, action), mediaKind)
+
+    private fun categories(
+        items: List<JSONObject>,
+        mediaKind: MediaKind
     ): List<MediaCategory> =
-        jsonArray(session, action).mapNotNull { item ->
+        items.mapNotNull { item ->
             val id = item.optString("category_id")
             val name = item.optString("category_name")
             if (id.isBlank() || name.isBlank()) null else MediaCategory(id, name, mediaKind)
         }
 
-    private fun liveStreams(session: PlaylistSession, categories: List<MediaCategory>): List<MediaItem> {
+    private fun liveStreams(
+        session: PlaylistSession,
+        categories: List<MediaCategory>,
+        items: List<JSONObject> = jsonArray(session, "get_live_streams")
+    ): List<MediaItem> {
         val names = categories.associate { it.id to it.name }
-        return jsonArray(session, "get_live_streams").mapNotNull { item ->
+        return items.mapNotNull { item ->
             val id = item.optString("stream_id")
             if (id.isBlank()) return@mapNotNull null
             val categoryId = item.optString("category_id", "0")
@@ -370,9 +398,13 @@ class PlaylistRepository(context: Context) {
         }
     }
 
-    private fun movieStreams(session: PlaylistSession, categories: List<MediaCategory>): List<MediaItem> {
+    private fun movieStreams(
+        session: PlaylistSession,
+        categories: List<MediaCategory>,
+        items: List<JSONObject> = jsonArray(session, "get_vod_streams")
+    ): List<MediaItem> {
         val names = categories.associate { it.id to it.name }
-        return jsonArray(session, "get_vod_streams").mapNotNull { item ->
+        return items.mapNotNull { item ->
             val id = item.optString("stream_id")
             if (id.isBlank()) return@mapNotNull null
             val categoryId = item.optString("category_id", "0")
@@ -394,9 +426,13 @@ class PlaylistRepository(context: Context) {
         }
     }
 
-    private fun series(session: PlaylistSession, categories: List<MediaCategory>): List<MediaItem> {
+    private fun series(
+        session: PlaylistSession,
+        categories: List<MediaCategory>,
+        items: List<JSONObject> = jsonArray(session, "get_series")
+    ): List<MediaItem> {
         val names = categories.associate { it.id to it.name }
-        return jsonArray(session, "get_series").mapNotNull { item ->
+        return items.mapNotNull { item ->
             val id = item.optString("series_id")
             if (id.isBlank()) return@mapNotNull null
             val categoryId = item.optString("category_id", "0")
@@ -432,7 +468,7 @@ class PlaylistRepository(context: Context) {
         val array = try {
             JSONArray(get(apiUrl(session, action)))
         } catch (_: org.json.JSONException) {
-            throw IllegalStateException("استجابة Xtream غير صالحة")
+            throw IllegalStateException("استجابة Xtream غير صالحة عند تحميل $action")
         }
         return (0 until array.length()).mapNotNull(array::optJSONObject)
     }
@@ -497,7 +533,10 @@ class PlaylistRepository(context: Context) {
                 response.body?.string() ?: error("السيرفر أعاد استجابة فارغة")
             }
         } catch (error: IOException) {
-            throw IOException("تعذر الاتصال بالسيرفر. تحقق من الرابط والاتصال بالإنترنت.", error)
+            throw IOException(
+                "تعذر الاتصال بالسيرفر (${error.message ?: "انتهت مهلة الاتصال"}). تحقق من الرابط أو جرّب HTTPS.",
+                error
+            )
         }
     }
 

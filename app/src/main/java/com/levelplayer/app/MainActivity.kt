@@ -95,6 +95,7 @@ fun LevelPlayerApp() {
     var contentError by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var loadingMessage by remember { mutableStateOf("") }
+    var catalogLoading by remember { mutableStateOf(false) }
     var english by remember { mutableStateOf(watchStore.isEnglish()) }
     var playerStartPosition by remember { mutableLongStateOf(0L) }
     val scope = rememberCoroutineScope()
@@ -305,29 +306,48 @@ fun LevelPlayerApp() {
                                 loading = true
                                 errorMessage = ""
                                 loadingMessage = if (english) "Checking account..." else "جارٍ التحقق من الحساب..."
-                                try {
-                                    val authenticated = withContext(Dispatchers.IO) {
+                                val authenticated = try {
+                                    withContext(Dispatchers.IO) {
                                         repository.login(url, username, password)
                                     }
-                                    loadingMessage = if (english) "Loading library..." else "جارٍ تحميل المحتوى..."
+                                } catch (error: Exception) {
+                                    errorMessage = error.message ?: if (english) {
+                                        "Unable to connect. Check the server URL and account details."
+                                    } else {
+                                        "تعذر الاتصال. تحقق من رابط السيرفر وبيانات الدخول."
+                                    }
+                                    loading = false
+                                    loadingMessage = ""
+                                    return@launch
+                                }
+
+                                watchStore.useAccount(authenticated)
+                                session = authenticated
+                                library = null
+                                knownItems = emptyMap()
+                                favorites = watchStore.favorites()
+                                activeScreen = AppScreen.HOME
+                                loading = false
+                                loadingMessage = ""
+                                catalogLoading = true
+                                try {
                                     val loadedLibrary = withContext(Dispatchers.IO) {
                                         repository.loadLibrary(authenticated)
                                     }
-                                    watchStore.useAccount(authenticated)
-                                    session = authenticated
-                                    library = loadedLibrary
-                                    knownItems = loadedLibrary.allItems.associateBy { it.key }
-                                    favorites = watchStore.favorites()
-                                    activeScreen = AppScreen.HOME
+                                    if (session === authenticated) {
+                                        library = loadedLibrary
+                                        knownItems = loadedLibrary.allItems.associateBy { it.key }
+                                    }
                                 } catch (error: Exception) {
-                                    errorMessage = if (english) {
-                                        "Login failed. Check the URL and account details."
-                                    } else {
-                                        error.message ?: "تعذر تسجيل الدخول"
+                                    if (session === authenticated) {
+                                        contentError = if (english) {
+                                            "Connected, but the content list could not be loaded: ${error.message ?: "Unknown error"}"
+                                        } else {
+                                            "تم الاتصال، لكن تعذر تحميل المحتوى: ${error.message ?: "خطأ غير معروف"}"
+                                        }
                                     }
                                 } finally {
-                                    loading = false
-                                    loadingMessage = ""
+                                    if (session === authenticated) catalogLoading = false
                                 }
                             }
                         }
@@ -341,6 +361,24 @@ fun LevelPlayerApp() {
                     val itemsByKey = visibleItems.associateBy { it.key }
 
                     Column(Modifier.fillMaxSize()) {
+                        if (catalogLoading) {
+                            Row(
+                                Modifier.fillMaxWidth().background(CardSurface).padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = AccentRed,
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    if (english) "Loading channels and library..." else "جارٍ تحميل القنوات والمحتوى...",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(start = 10.dp)
+                                )
+                            }
+                        }
                         AppHeader(
                             title = screenTitle(activeScreen, strings),
                             searchLabel = strings.search,
