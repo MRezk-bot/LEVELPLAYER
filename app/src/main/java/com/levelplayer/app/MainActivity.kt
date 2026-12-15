@@ -1283,7 +1283,7 @@ private fun formatBytes(bytes: Long): String {
     return if (megabytes < 1024) "%.1f MB".format(megabytes) else "%.2f GB".format(megabytes / 1024)
 }
 
-private class AppStrings(english: Boolean) {
+private class AppStrings(private val english: Boolean) {
     private fun text(arabic: String, englishText: String) = if (english) englishText else arabic
     val home = text("الرئيسية", "Home")
     val live = text("لايف", "Live")
