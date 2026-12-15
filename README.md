@@ -1,32 +1,38 @@
 # LEVEL PLAYER
 
-Android starter project for a black/red IPTV media player UI targeting Android phones and Android TV.
+Android media-player app for phones and Android TV, with a black-and-red interface and Arabic/English UI.
 
-## Current starter scope
-- Compose login UI with exactly three fields: server URL, username, password.
-- Automatic source detection: Xtream (`player_api.php`) or M3U (`.m3u`, `get.php`, `output=m3u`).
-- Basic Xtream authentication check.
-- Basic M3U download and `#EXTINF` parsing.
-- Media3 ExoPlayer dependencies included for the next playback milestone.
-- GitHub Actions workflow builds a debug APK and uploads it as an artifact.
+## Included
+- Login screen with exactly three fields: server URL, username, and password.
+- Supports both `http://` and `https://` server and stream URLs.
+- Xtream authentication, live/movie/series categories, streams, and series episodes.
+- Xtream short EPG and XMLTV (including gzip-compressed feeds) guides for M3U playlists that provide `url-tvg`/`x-tvg-url` and channel `tvg-id` values.
+- M3U playlist loading, grouping, and basic live/movie/series classification.
+- Home, live TV, movies, series/episodes, search, favorites, and continue-watching screens.
+- Media3 playback for progressive and HLS streams, with playback-position restore, favorites, and history stored locally.
+- Direct-file downloads and live-stream recordings with transfer status and local playback. HLS offline downloads/recordings are not supported.
+- Android TV launcher support and a GitHub Actions debug-APK build.
 
-## Build
-Open this folder in Android Studio (JDK 17, Android SDK 35), sync Gradle, then run `app` or use:
+EPG availability depends on the playlist/provider. Downloads and recordings are limited to direct streams; interrupted transfers are reconciled on the next app start. Scheduled DVR, HLS offline capture, and provider-specific features beyond the common Xtream API are not included.
+
+## Build locally
+Open the repository root in Android Studio with JDK 17 and Android SDK 35, or use the checked-in Gradle 8.9 wrapper:
 
 ```bash
-gradle assembleDebug
+./gradlew assembleDebug
 ```
 
 APK output: `app/build/outputs/apk/debug/app-debug.apk`.
 
-## GitHub mobile workflow
-1. Create a new GitHub repository named `LEVEL-PLAYER`.
-2. Upload the contents of this folder (not the outer folder itself if the GitHub UI asks for files).
-3. Open **Actions** and run **Android APK** (or push to `main`).
-4. Download the `LEVEL-PLAYER-debug-apk` artifact from the workflow run.
+## Build from GitHub on mobile
+1. Push the repository to GitHub.
+2. Open **Actions** and run **Android APK**, or push a commit to `main`/`master`. The workflow uses the repository's Gradle wrapper.
+3. Open the completed workflow run and download the `LEVEL-PLAYER-debug-apk` artifact.
 
-## Important implementation notes
+## Important
 - Use only playlists and streams you own or are authorized to access.
-- M3U URLs can contain credentials already, or use `{username}` and `{password}` placeholders; avoid sharing credential-bearing URLs.
-- This is a starter scaffold, not a finished player: channel/movie/series catalogs, EPG, favorites, resume playback, TV focus navigation, and full ExoPlayer screen remain planned milestones.
-- For production, store credentials using Android Keystore-backed encryption, avoid logging URLs, validate TLS certificates, and review server-specific API behavior.
+- M3U URLs may already contain credentials or use `{username}` and `{password}` placeholders; do not share credential-bearing URLs.
+- HTTP is enabled to support servers that do not offer TLS. HTTP sends credentials and video traffic without encryption; prefer HTTPS whenever available.
+- Login credentials are held only in the active app session and are not saved to preferences. Favorite/history identifiers and watch positions are stored locally.
+- Transfer metadata and files are stored in app-private storage; interrupted direct downloads are not resumable.
+- Xtream stream URLs include credentials as required by the common API; the app does not log those URLs.
