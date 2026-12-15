@@ -6,7 +6,10 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="LEVEL PLAYER"
+        android:largeHeap="true"
+        android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/Theme.LevelPlayer"
         android:usesCleartextTraffic="true">
         <service

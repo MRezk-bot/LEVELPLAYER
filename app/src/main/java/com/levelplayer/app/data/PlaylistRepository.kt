@@ -35,8 +35,8 @@ class PlaylistRepository(context: Context) {
     private companion object {
         const val XMLTV_CACHE_MILLIS = 6 * 60 * 60 * 1000L
         const val XMLTV_MAX_BYTES = 256L * 1024L * 1024L
-        const val MAX_HTTP_RESPONSE_BYTES = 64L * 1024L * 1024L
-        const val MAX_CATALOG_ITEMS = 3_000
+        const val MAX_HTTP_RESPONSE_BYTES = 128L * 1024L * 1024L
+        const val MAX_CATALOG_ITEMS = 30_000
     }
 
     private class SizeLimitedInputStream(
@@ -62,7 +62,7 @@ class PlaylistRepository(context: Context) {
 
         private fun recordBytes(count: Long) {
             bytesRead += count
-            if (bytesRead > maxBytes) throw IOException("تجاوزت الاستجابة الحد الأقصى البالغ 64 MB")
+            if (bytesRead > maxBytes) throw IOException("تجاوزت الاستجابة الحد الأقصى البالغ 128 MB")
         }
     }
 
@@ -524,7 +524,7 @@ class PlaylistRepository(context: Context) {
                 if (!response.isSuccessful) error("فشل تحميل $action: HTTP ${response.code}")
                 val body = response.body ?: error("السيرفر أعاد استجابة فارغة عند تحميل $action")
                 if (body.contentLength() > MAX_HTTP_RESPONSE_BYTES) {
-                    throw IOException("استجابة $action أكبر من الحد المسموح (64 MB)")
+                    throw IOException("استجابة $action أكبر من الحد المسموح (128 MB)")
                 }
                 val input = SizeLimitedInputStream(body.byteStream(), MAX_HTTP_RESPONSE_BYTES)
                 JsonReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->

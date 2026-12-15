@@ -307,7 +307,6 @@ fun LevelPlayerApp() {
                         series = section.items
                     )
                 }
-                knownItems = knownItems + section.items.associateBy { it.key }
                 if (sectionKind == MediaKind.MOVIE) moviesLoaded = true else seriesLoaded = true
             }
         } catch (error: Exception) {
@@ -392,7 +391,6 @@ fun LevelPlayerApp() {
                                     }
                                     if (session === authenticated) {
                                         library = loadedLibrary
-                                        knownItems = loadedLibrary.allItems.associateBy { it.key }
                                         if (authenticated.kind == LoginKind.M3U) {
                                             moviesLoaded = true
                                             seriesLoaded = true
