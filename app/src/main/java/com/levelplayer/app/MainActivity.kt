@@ -331,12 +331,33 @@ fun LevelPlayerApp() {
                                 loadingMessage = ""
                                 catalogLoading = true
                                 try {
-                                    val loadedLibrary = withContext(Dispatchers.IO) {
-                                        repository.loadLibrary(authenticated)
+                                    val failures = repository.loadLibrary(authenticated) { progress ->
+                                        if (session === authenticated) {
+                                            library = progress
+                                            knownItems = progress.allItems.associateBy { it.key }
+                                        }
                                     }
-                                    if (session === authenticated) {
-                                        library = loadedLibrary
-                                        knownItems = loadedLibrary.allItems.associateBy { it.key }
+                                    if (session === authenticated && failures.isNotEmpty()) {
+                                        val sectionErrors = failures.joinToString("\n")
+                                        contentError = if (library?.allItems.isNullOrEmpty()) {
+                                            if (english) {
+                                                "Account accepted, but no channels or content could be loaded:\n$sectionErrors"
+                                            } else {
+                                                "تم قبول الحساب، لكن لم يتم تحميل قنوات أو محتوى:\n$sectionErrors"
+                                            }
+                                        } else {
+                                            if (english) {
+                                                "Some content sections could not be loaded:\n$sectionErrors"
+                                            } else {
+                                                "تعذر تحميل بعض أقسام المحتوى:\n$sectionErrors"
+                                            }
+                                        }
+                                    } else if (session === authenticated && library?.allItems.isNullOrEmpty()) {
+                                        contentError = if (english) {
+                                            "The server returned no channels, movies, or series for this account."
+                                        } else {
+                                            "السيرفر لم يُرجع قنوات أو أفلاماً أو مسلسلات لهذا الحساب."
+                                        }
                                     }
                                 } catch (error: Exception) {
                                     if (session === authenticated) {

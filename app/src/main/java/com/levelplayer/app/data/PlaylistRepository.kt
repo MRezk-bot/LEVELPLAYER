@@ -19,11 +19,13 @@ import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 /** Network access for Xtream-compatible services and user-provided M3U playlists. */
 class PlaylistRepository(context: Context) {
@@ -66,44 +68,70 @@ class PlaylistRepository(context: Context) {
         }
     }
 
-    suspend fun loadLibrary(session: PlaylistSession): LibraryData {
+    suspend fun loadLibrary(
+        session: PlaylistSession,
+        onProgress: (LibraryData) -> Unit
+    ): List<String> {
         if (session.kind == LoginKind.M3U) {
             val items = session.m3uItems
             val categories = items
                 .map { MediaCategory(it.categoryId ?: it.group, it.group, it.kind) }
                 .distinctBy { "${it.kind}:${it.id}" }
-            return LibraryData(
+            val library = LibraryData(
                 categories = categories,
                 live = items.filter { it.kind == MediaKind.LIVE },
                 movies = items.filter { it.kind == MediaKind.MOVIE },
                 series = items.filter { it.kind == MediaKind.SERIES }
             )
+            onProgress(library)
+            return emptyList()
         }
 
         return coroutineScope {
+            val failures = Collections.synchronizedList(mutableListOf<String>())
             val liveCategoriesData = async(Dispatchers.IO) {
-                jsonArray(session, "get_live_categories")
+                loadEndpoint(session, "get_live_categories", failures)
             }
             val movieCategoriesData = async(Dispatchers.IO) {
-                jsonArray(session, "get_vod_categories")
+                loadEndpoint(session, "get_vod_categories", failures)
             }
             val seriesCategoriesData = async(Dispatchers.IO) {
-                jsonArray(session, "get_series_categories")
+                loadEndpoint(session, "get_series_categories", failures)
             }
-            val liveData = async(Dispatchers.IO) { jsonArray(session, "get_live_streams") }
-            val movieData = async(Dispatchers.IO) { jsonArray(session, "get_vod_streams") }
-            val seriesData = async(Dispatchers.IO) { jsonArray(session, "get_series") }
 
             val liveCategories = categories(liveCategoriesData.await(), MediaKind.LIVE)
             val movieCategories = categories(movieCategoriesData.await(), MediaKind.MOVIE)
             val seriesCategories = categories(seriesCategoriesData.await(), MediaKind.SERIES)
             val categories = liveCategories + movieCategories + seriesCategories
-            LibraryData(
-                categories = categories,
-                live = liveStreams(session, liveCategories, liveData.await()),
-                movies = movieStreams(session, movieCategories, movieData.await()),
-                series = series(session, seriesCategories, seriesData.await())
-            )
+            var library = LibraryData(categories, emptyList(), emptyList(), emptyList())
+            onProgress(library)
+
+            val liveData = loadEndpoint(session, "get_live_streams", failures)
+            library = library.copy(live = liveStreams(session, liveCategories, liveData))
+            onProgress(library)
+
+            val movieData = loadEndpoint(session, "get_vod_streams", failures)
+            library = library.copy(movies = movieStreams(session, movieCategories, movieData))
+            onProgress(library)
+
+            val seriesData = loadEndpoint(session, "get_series", failures)
+            library = library.copy(series = series(session, seriesCategories, seriesData))
+            onProgress(library)
+            synchronized(failures) { failures.toList() }
+        }
+    }
+
+    private suspend fun loadEndpoint(
+        session: PlaylistSession,
+        action: String,
+        failures: MutableList<String>
+    ): List<JSONObject> = withContext(Dispatchers.IO) {
+        try {
+            jsonArray(session, action)
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            failures += "$action: ${error.message ?: "request failed"}"
+            emptyList()
         }
     }
 
